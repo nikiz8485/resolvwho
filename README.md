@@ -1,0 +1,211 @@
+# resolvwho
+
+Explain who owns DNS on a Linux host, what conflicts, and where a given domain will be sent.
+
+## Problem
+
+On Linux several programs compete for DNS configuration: `/etc/resolv.conf` can be written by
+NetworkManager, systemd-resolved, resolvconf/openresolv, dhclient, Tailscale, wg-quick, OpenVPN
+scripts, WSL, or edited by hand. Typical symptoms are VPN or MagicDNS names that stop resolving,
+split-DNS queries that leak to the ISP, and settings that are overwritten after a reconnect or
+reboot. Existing material is guides (Tailscale, Red Hat, GNOME); there is no tool that reports
+who currently owns DNS, which pieces conflict, and which server a particular name will reach.
+`resolvwho` does that. It is read-only and applies no changes.
+
+## Install
+
+```
+pipx install git+https://github.com/nikiz8485/resolvwho
+```
+
+Python 3.9 or newer, standard library only. Without installing: `PYTHONPATH=src python3 -m resolvwho`.
+
+## Usage
+
+```
+resolvwho [status] [--json] [--fail-on error|warn] [--facts FILE]
+resolvwho route DOMAIN [--json] [--query] [--facts FILE]
+resolvwho snapshot [--redact] [-o FILE]
+resolvwho --version
+```
+
+- `status` (default): who writes resolv.conf, its mode (`stub`, `direct` or `manual`), a table of
+  resolved links, and findings sorted by severity. Exit code 0 if there is no error or warning
+  finding, 1 otherwise (`--fail-on error` ignores warnings), 2 on usage or internal errors.
+- `route DOMAIN`: which link and server(s) systemd-resolved would pick (longest matching routing
+  or search domain, otherwise links with DefaultRoute, queried in parallel), or the plain
+  resolv.conf nameserver when resolved is not in the path. `--query` additionally sends a real
+  UDP A query (2 s timeout) to each candidate server and prints who answered.
+- `snapshot`: print the collected facts as JSON for bug reports. `--redact` replaces IPs and
+  domain labels with consistent placeholders (loopback addresses are kept, `.arpa` zones are kept).
+  Any command accepts `--facts FILE` to use a snapshot instead of the live system.
+
+resolvwho never needs root. When a fact is unavailable without root (for example process names
+from `ss -lunp`), it is listed under "Notes" and rules that depend on it are skipped.
+
+## Example output
+
+Fixture `nm-overwrites` (NetworkManager rewrites resolv.conf while resolved is running):
+
+```
+$ resolvwho --facts tests/fixtures/nm-overwrites/facts.json
+DNS owner
+  resolv.conf   : regular file
+  written by    : NetworkManager
+  mode          : direct
+  nameservers   : 192.0.2.1
+  search        : example.test
+  systemd-resolved: active
+  NetworkManager  : running (dns=unset, rc-manager=unset)
+  Tailscale       : Running, MagicDNS suffix tailnet.example.test
+
+Links (systemd-resolved)
+  LINK        DNS SERVERS      DOMAINS                DEFAULT
+  eth0        192.0.2.1        example.test           yes
+  tailscale0  100.100.100.100  ~tailnet.example.test  no
+
+Findings: 2 error, 0 warn, 0 info
+
+[ERROR] resolved-bypassed: systemd-resolved is running but bypassed
+  /etc/resolv.conf is not resolved's file and does not point at 127.0.0.53, so applications query the listed nameservers directly. Per-link DNS and split-DNS routing configured in resolved are never consulted.
+  fix:
+    sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+
+[ERROR] nm-overwrites-resolv-conf: NetworkManager will overwrite resolv.conf
+  NetworkManager has dns=default (unset) while systemd-resolved is active and /etc/resolv.conf is not resolved's. NM rewrites resolv.conf on every connection change, undoing manual or Tailscale/VPN settings.
+  fix:
+    printf '[main]\ndns=systemd-resolved\n' | sudo tee /etc/NetworkManager/conf.d/10-dns.conf
+    sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    sudo systemctl reload NetworkManager
+```
+
+Fixture `wireguard-leak` (a VPN with `~.` next to a default-route physical link):
+
+```
+$ resolvwho --facts tests/fixtures/wireguard-leak/facts.json
+DNS owner
+  resolv.conf   : symlink -> ../run/systemd/resolve/stub-resolv.conf
+  written by    : systemd-resolved
+  mode          : stub
+  nameservers   : 127.0.0.53
+  search        : example.test
+  systemd-resolved: active
+  NetworkManager  : not running (dns=unset, rc-manager=unset)
+
+Links (systemd-resolved)
+  LINK  DNS SERVERS               DOMAINS       DEFAULT
+  eth0  192.0.2.1                 example.test  yes
+  wg0   198.51.100.1 2001:db8::1  ~.            yes
+
+Findings: 0 error, 1 warn, 1 info
+
+[WARN] possible-dns-leak: Possible DNS leak next to VPN catch-all
+  wg0 has `~.` but non-VPN link(s) eth0 also have DefaultRoute=yes. resolved sends unmatched queries to all default-route links in parallel, so queries can still leave through the physical link.
+  fix:
+    sudo resolvectl default-route eth0 no
+
+[INFO] vpn-all-dns: All DNS is routed through VPN link: wg0
+  These links carry `~.`, so every lookup that matches no more specific domain goes to the VPN's servers.
+```
+
+Fixture `tailscale-split` (healthy split DNS):
+
+```
+$ resolvwho route host.tailnet.example.test --facts tests/fixtures/tailscale-split/facts.json
+Domain : host.tailnet.example.test
+Path   : systemd-resolved
+Why    : longest matching domain: ~tailnet.example.test on tailscale0
+Match  : ~tailnet.example.test on tailscale0 (routing domain)
+Servers:
+  tailscale0   100.100.100.100
+
+$ resolvwho route www.example.org --facts tests/fixtures/tailscale-split/facts.json
+Domain : www.example.org
+Path   : systemd-resolved
+Why    : no domain matches; using links with DefaultRoute
+Servers:
+  eth0         192.0.2.1
+```
+
+Live run on a WSL2 host (systemd enabled, run inside a sandbox where `systemctl` and
+`resolvectl` could not reach the system bus, so resolved was detected from `/run/systemd/resolve`
+only). Produced with `resolvwho snapshot --redact` followed by `resolvwho --facts`, so the
+nameserver address is a placeholder:
+
+```
+$ resolvwho   # redacted snapshot
+DNS owner
+  resolv.conf   : symlink -> /mnt/wsl/resolv.conf
+  written by    : WSL
+  mode          : direct
+  nameservers   : 192.0.2.2
+  systemd-resolved: active
+  NetworkManager  : not running (dns=unset, rc-manager=unset)
+
+Findings: 0 error, 0 warn, 1 info
+
+[INFO] wsl-manages-dns: WSL writes resolv.conf, systemd-resolved is not used
+  WSL generates /etc/resolv.conf, so per-link DNS configured in systemd-resolved is not consulted. This is the WSL default and usually fine. Only if you need resolved (split DNS inside WSL), disable the generated file first.
+  fix:
+    set generateResolvConf=false under [network] in /etc/wsl.conf, run 'wsl --shutdown' from Windows, then: sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+
+Notes
+  - resolvectl status unavailable; per-link DNS facts unknown
+```
+
+On WSL, resolved running in the background while WSL writes resolv.conf is the default, so it is
+reported as info, not as an error.
+
+## Findings
+
+| id | severity | meaning |
+| --- | --- | --- |
+| `resolved-bypassed` | error (warn if resolved was only seen via /run) | resolved is active, resolv.conf is neither its file nor points to 127.0.0.53 |
+| `wsl-manages-dns` | info | as above, but WSL writes resolv.conf (the WSL default) |
+| `stub-without-resolved` | error | resolv.conf points to 127.0.0.53 but resolved is not running |
+| `nm-overwrites-resolv-conf` | error | NetworkManager `dns=default`/unset with resolved active and resolv.conf not resolved's |
+| `multiple-writers` | warn | more than one program plausibly writes resolv.conf (named in the finding) |
+| `vpn-dns-unused` | warn | a VPN interface is up but resolved has no DNS servers or domains for it |
+| `vpn-dns-no-routing-domain` | warn | VPN link has DNS servers but no routing domain and no `~.` while another link is default route |
+| `vpn-all-dns` | info | a VPN link has `~.`, so all unmatched DNS goes through it |
+| `possible-dns-leak` | warn | VPN link with `~.` while a physical link also has DefaultRoute=yes |
+| `too-many-nameservers` | warn | more than 3 nameservers (glibc uses the first 3) |
+| `search-list-limits` | info | more than 6 search domains or more than 256 characters (older resolvers truncate) |
+| `wsl-overwrite` | warn | WSL generates resolv.conf, but the file was edited by hand |
+| `stale-nm-header` | warn | header says NetworkManager wrote the file, but NetworkManager is not running |
+
+Every finding carries an explanation, concrete fix commands (not executed) and the facts that
+triggered it. A rule whose input facts are unknown is skipped rather than guessed.
+
+## How it works
+
+1. `probe.py` builds one JSON-serialisable Facts dict from files under a configurable root
+   (default `/`) and from command outputs through a single injectable runner (arg-list
+   subprocess, 3 s timeout, `None` if missing or failing): `systemctl is-active systemd-resolved`,
+   `resolvectl status`, `nmcli -t -f RUNNING general`, `ss -lunp`, `tailscale status --json`.
+2. `rules.py` turns Facts into findings; `route.py` turns Facts and a domain into a routing
+   explanation; `report.py` renders text or JSON. None of them touch the system.
+3. The `resolvectl status` parser handles both the older layout (`DefaultRoute setting: yes`,
+   systemd 249) and the newer one (`Protocols: +DefaultRoute`, systemd 255), including wrapped lines.
+4. Tests use fixture system trees plus canned command output in `tests/fixtures/`;
+   `python3 tests/helpers.py` regenerates each fixture's `facts.json`.
+
+```
+python3 -m unittest discover -s tests -v
+```
+
+## Limits
+
+- Linux only; reads only what is visible without root.
+- NetworkManager, systemd-resolved and Tailscale output varies between versions; unrecognised
+  layouts show up as unknown facts, not as guesses.
+- `route` explains systemd-resolved's documented selection logic. resolved may behave differently
+  (caching, DNSSEC and DoT fallbacks, mDNS/LLMNR scopes, search-domain expansion for single labels).
+- No fixes are applied automatically; fix commands are suggestions to review.
+- IPv6 link-local scopes and DNS-over-TLS details are only partly modelled.
+- `--query` sends plain UDP A queries and does not follow truncation to TCP.
+- The `ss` listener check and writer detection rely on headers and files that programs may omit.
+
+## License
+
+MIT

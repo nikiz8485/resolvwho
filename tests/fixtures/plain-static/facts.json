@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "notes": [],
+  "resolv_conf": {
+    "exists": true,
+    "is_symlink": false,
+    "target": null,
+    "nameservers": [
+      "192.0.2.1",
+      "192.0.2.2",
+      "198.51.100.1",
+      "198.51.100.2"
+    ],
+    "search": [
+      "a.example.test",
+      "b.example.test"
+    ],
+    "options": [
+      "timeout:2"
+    ],
+    "header": "",
+    "writer": null
+  },
+  "resolved": {
+    "active": false,
+    "active_source": "run-dir",
+    "status_available": false,
+    "global": null,
+    "links": []
+  },
+  "networkmanager": {
+    "running": false,
+    "dns": null,
+    "rc_manager": null,
+    "conf_files": []
+  },
+  "resolvconf": {
+    "installed": false,
+    "active": false
+  },
+  "listeners": null,
+  "interfaces": [
+    {
+      "name": "eth0",
+      "operstate": "up",
+      "vpn": false
+    },
+    {
+      "name": "lo",
+      "operstate": "unknown",
+      "vpn": false
+    }
+  ],
+  "tailscale": null,
+  "wsl": {
+    "is_wsl": false,
+    "generate_resolv_conf": null
+  }
+}

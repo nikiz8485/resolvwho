@@ -1,0 +1,31 @@
+Global
+       LLMNR setting: no
+MulticastDNS setting: no
+  DNSOverTLS setting: no
+      DNSSEC setting: no
+    DNSSEC supported: no
+  Fallback DNS Servers: 198.51.100.53 198.51.100.54
+          resolv.conf mode: foreign
+
+Link 2 (eth0)
+      Current Scopes: DNS
+DefaultRoute setting: yes
+       LLMNR setting: yes
+MulticastDNS setting: no
+  DNSOverTLS setting: no
+      DNSSEC setting: no
+    DNSSEC supported: no
+  Current DNS Server: 192.0.2.1
+         DNS Servers: 192.0.2.1
+          DNS Domain: example.test
+
+Link 3 (tailscale0)
+      Current Scopes: DNS
+DefaultRoute setting: no
+       LLMNR setting: yes
+MulticastDNS setting: no
+  DNSOverTLS setting: no
+      DNSSEC setting: no
+    DNSSEC supported: no
+         DNS Servers: 100.100.100.100
+          DNS Domain: ~tailnet.example.test

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resolvwho"
+dynamic = ["version"]
+description = "Explain who owns DNS on a Linux host, what conflicts, and where a domain will be sent"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: System :: Networking",
+]
+
+[project.urls]
+Homepage = "https://github.com/nikiz8485/resolvwho"
+Issues = "https://github.com/nikiz8485/resolvwho/issues"
+
+[project.scripts]
+resolvwho = "resolvwho.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "resolvwho.__version__" }
