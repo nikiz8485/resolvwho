@@ -18,7 +18,7 @@ who currently owns DNS, which pieces conflict, and which server a particular nam
 pipx install git+https://github.com/nikiz8485/resolvwho
 ```
 
-Python 3.9 or newer, standard library only. Without installing: `PYTHONPATH=src python3 -m resolvwho`.
+Python 3.10 or newer, standard library only. Without installing: `PYTHONPATH=src python3 -m resolvwho`.
 
 ## Usage
 

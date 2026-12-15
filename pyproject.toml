@@ -7,7 +7,7 @@ name = "resolvwho"
 dynamic = ["version"]
 description = "Explain who owns DNS on a Linux host, what conflicts, and where a domain will be sent"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 classifiers = [
     "Programming Language :: Python :: 3",
