@@ -32,10 +32,10 @@ resolvwho --version
 - `status` (default): who writes resolv.conf, its mode (`stub`, `direct` or `manual`), a table of
   resolved links, and findings sorted by severity. Exit code 0 if there is no error or warning
   finding, 1 otherwise (`--fail-on error` ignores warnings), 2 on usage or internal errors.
-- `route DOMAIN`: which link and server(s) systemd-resolved would pick (longest matching routing
-  or search domain, otherwise links with DefaultRoute, queried in parallel), or the plain
-  resolv.conf nameserver when resolved is not in the path. `--query` additionally sends a real
-  UDP A query (2 s timeout) to each candidate server and prints who answered.
+- `route DOMAIN`: which link and server(s) systemd-resolved would pick: the longest matching routing
+  or search domain (`~.` counts as a match), otherwise all links with DefaultRoute plus the global
+  servers, queried in parallel. If resolved is not in the path, the plain resolv.conf nameserver.
+  `--query` additionally sends a real UDP A query (2 s timeout) to each candidate server and prints who answered.
 - `snapshot`: print the collected facts as JSON for bug reports. `--redact` replaces IPs and
   domain labels with consistent placeholders (loopback addresses are kept, `.arpa` zones are kept).
   Any command accepts `--facts FILE` to use a snapshot instead of the live system.
@@ -79,33 +79,43 @@ Findings: 2 error, 0 warn, 0 info
     sudo systemctl reload NetworkManager
 ```
 
-Fixture `wireguard-leak` (a VPN with `~.` next to a default-route physical link):
+Real output from the CI job on Ubuntu 24.04 (systemd 255): `wg0` stands in for a VPN link with
+`~.`, `phys0` for a physical link that also has DefaultRoute=yes. Both are test links with a DNS
+server behind them; the query log of `phys0`'s server confirms that it is not asked:
 
 ```
-$ resolvwho --facts tests/fixtures/wireguard-leak/facts.json
+$ resolvwho
 DNS owner
   resolv.conf   : symlink -> ../run/systemd/resolve/stub-resolv.conf
   written by    : systemd-resolved
   mode          : stub
   nameservers   : 127.0.0.53
-  search        : example.test
+  search        : .
   systemd-resolved: active
   NetworkManager  : not running (dns=unset, rc-manager=unset)
+  port 53 listeners: 127.0.0.54(systemd-resolve), 127.0.0.53%lo(systemd-resolve), 127.0.0.100(dns-resolver)
 
 Links (systemd-resolved)
-  LINK  DNS SERVERS               DOMAINS       DEFAULT
-  eth0  192.0.2.1                 example.test  yes
-  wg0   198.51.100.1 2001:db8::1  ~.            yes
+  LINK     DNS SERVERS    DOMAINS  DEFAULT
+  eth0     -              -        no
+  ens1     -              -        no
+  docker0  -              -        no
+  wg0      192.0.2.53     ~.       yes
+  phys0    198.51.100.53  -        yes
+  glob0    -              -        no
 
-Findings: 0 error, 1 warn, 1 info
+Findings: 0 error, 0 warn, 1 info
 
-[WARN] possible-dns-leak: Possible DNS leak next to VPN catch-all
-  wg0 has `~.` but non-VPN link(s) eth0 also have DefaultRoute=yes. resolved sends unmatched queries to all default-route links in parallel, so queries can still leave through the physical link.
-  fix:
-    sudo resolvectl default-route eth0 no
+[INFO] vpn-all-dns: DNS is routed through VPN link: wg0
+  These links carry `~.`, so resolved prefers them for every lookup without a more specific domain; links that merely have DefaultRoute=yes are not asked.
 
-[INFO] vpn-all-dns: All DNS is routed through VPN link: wg0
-  These links carry `~.`, so every lookup that matches no more specific domain goes to the VPN's servers.
+$ resolvwho route www.example.org
+Domain : www.example.org
+Path   : systemd-resolved
+Why    : only the `~.` catch-all matches: wg0; links that merely have DefaultRoute are not asked
+Match  : ~. on wg0 (routing domain)
+Servers:
+  wg0          192.0.2.53
 ```
 
 Fixture `tailscale-split` (healthy split DNS):
@@ -167,8 +177,8 @@ reported as info, not as an error.
 | `multiple-writers` | warn | more than one program plausibly writes resolv.conf (named in the finding) |
 | `vpn-dns-unused` | warn | a VPN interface is up but resolved has no DNS servers or domains for it |
 | `vpn-dns-no-routing-domain` | warn | VPN link has DNS servers but no routing domain and no `~.` while another link is default route |
-| `vpn-all-dns` | info | a VPN link has `~.`, so all unmatched DNS goes through it |
-| `possible-dns-leak` | warn | VPN link with `~.` while a physical link also has DefaultRoute=yes |
+| `vpn-all-dns` | info | a VPN link has `~.`, so all unmatched DNS goes through it; lists domains that still go elsewhere |
+| `possible-dns-leak` | warn | VPN link with `~.` while a non-VPN link or the global configuration also has `~.` |
 | `too-many-nameservers` | warn | more than 3 nameservers (glibc uses the first 3) |
 | `search-list-limits` | info | more than 6 search domains or more than 256 characters (older resolvers truncate) |
 | `wsl-overwrite` | warn | WSL generates resolv.conf, but the file was edited by hand |
@@ -194,6 +204,11 @@ triggered it. A rule whose input facts are unknown is skipped rather than guesse
 python3 -m unittest discover -s tests -v
 ```
 
+`tests/system/` runs in CI on Ubuntu 22.04 and 24.04 virtual machines and changes the host's DNS, so
+do not run it on your own machine. It puts real DNS servers behind test links, sends lookups through
+systemd-resolved (249 and 255) and compares which servers logged the query with what `resolvwho route`
+predicted. A second job checks a real NetworkManager.
+
 ## Limits
 
 - Linux only; reads only what is visible without root.
@@ -201,6 +216,8 @@ python3 -m unittest discover -s tests -v
   layouts show up as unknown facts, not as guesses.
 - `route` explains systemd-resolved's documented selection logic. resolved may behave differently
   (caching, DNSSEC and DoT fallbacks, mDNS/LLMNR scopes, search-domain expansion for single labels).
+- Not tested on a real system: Tailscale (fixtures only), Fedora, a VPN with a live tunnel, and
+  single-label names.
 - No fixes are applied automatically; fix commands are suggestions to review.
 - IPv6 link-local scopes and DNS-over-TLS details are only partly modelled.
 - `--query` sends plain UDP A queries and does not follow truncation to TCP.

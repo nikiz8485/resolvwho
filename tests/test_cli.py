@@ -21,7 +21,7 @@ def facts(n):
 class Cli(unittest.TestCase):
     def test_version(self):
         code, out, _ = run("--version")
-        self.assertEqual((code, out.strip()), (0, "resolvwho 0.1.0"))
+        self.assertEqual((code, out.strip()), (0, "resolvwho 0.2.0"))
 
     def test_exit_codes(self):
         self.assertEqual(run("status", *facts("ubuntu-resolved-stub"))[0], 0)
