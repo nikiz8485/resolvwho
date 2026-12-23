@@ -48,7 +48,13 @@ ROUTING = [
     ("g global-dns-only", (GLOB, ""), {"phys0": ([], "no")}, ["other.test"]),
     ("h global-domains", (GLOB, "~glob.test"), {"phys0": ([], "yes")}, ["glob.test", "other.test"]),
     ("i global-with-catchall", (GLOB, ""), {"wg0": (["~."], None)}, ["other.test"]),
+    ("j two-catchalls", ("", ""), {"wg0": (["~."], None), "phys0": (["~."], None)}, ["other.test"]),
+    ("k local-name", ("", ""), {"phys0": ([], "yes")}, ["local"]),
+    ("l nobody-responsible", ("", ""), {"phys0": ([], "no")}, ["other.test"]),
 ]
+# Findings about VPN leaks expected in a routing scenario: (present, absent)
+LEAKS = {"b catchall": (["vpn-all-dns"], ["possible-dns-leak"]),
+         "j two-catchalls": (["vpn-all-dns", "possible-dns-leak"], [])}
 
 failures = []
 processes = []
@@ -315,7 +321,7 @@ def routing_check(scenario, suffix):
         report(False, label, "resolvwho path systemd-resolved", prediction["via"], diagnostics, "HARNESS")
     elif scenario.startswith("c ") and seen != {VPN, PHYS}:
         report(False, label + " test setup is broken", show({VPN, PHYS}), show(seen), diagnostics, "HARNESS")
-    elif not seen:
+    elif not seen and predicted:
         report(False, label + " no test server saw the query",
                "(resolvwho) " + show(predicted), show(seen), diagnostics, "HARNESS")
     else:
@@ -335,6 +341,13 @@ def routing_scenarios():
             configure_links(links)
             for suffix in suffixes:
                 routing_check(scenario, suffix)
+            if scenario in LEAKS:
+                status_check(scenario, *LEAKS[scenario])
+            if scenario.startswith("b "):  # real output, quoted in the README
+                for args in (["status"], ["route", "www.example.org"]):
+                    dump("resolvwho " + " ".join(args), run(
+                        sys.executable, "-m", "resolvwho", *args, check=False,
+                        env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src"), LC_ALL="C")).stdout)
         except Exception as e:
             report(False, "[%s]" % scenario, "scenario to run", e, traceback.print_exc, "HARNESS")
 

@@ -143,7 +143,7 @@ class ProbeFacts(unittest.TestCase):
         self.assertTrue(any("resolvectl" in n for n in f["notes"]))
 
     def test_interfaces_vpn_and_wsl_and_tailscale(self):
-        f = helpers.fixture_facts("wireguard-leak")
+        f = helpers.fixture_facts("wireguard-catchall")
         self.assertEqual({i["name"] for i in f["interfaces"] if i["vpn"]}, {"wg0"})
         self.assertTrue(helpers.fixture_facts("wsl-generated")["wsl"]["is_wsl"])
         self.assertFalse(f["wsl"]["is_wsl"])

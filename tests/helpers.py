@@ -12,7 +12,7 @@ from resolvwho import probe  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures")
 NAMES = ["ubuntu-resolved-stub", "nm-overwrites", "tailscale-split",
-         "wireguard-leak", "wsl-generated", "plain-static"]
+         "wireguard-catchall", "wsl-generated", "plain-static"]
 
 
 def fixture_runner(name):

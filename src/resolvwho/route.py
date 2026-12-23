@@ -50,44 +50,62 @@ def explain(f, domain):
     return res
 
 
+def _scope_match(scope, domain):
+    """How well a scope fits, like dns_scope_good_domain() in systemd: (level, hits).
+
+    Level is the number of matching labels (0 for `~.`), -1 if the scope is only a default
+    route, None if it is not used. Any domain match, including `~.`, beats a default route.
+    """
+    if not rules.link_servers(scope):
+        return None, []
+    found = [(_match_len(domain, d), d) for d in scope.get("domains") or []]
+    if "." not in domain:
+        # A link with a real search domain is preferred for single-label names.
+        search = [d for _, d in found if not d.startswith("~") and d != "."]
+        if search:
+            return 1, [(1, search[0])]
+    best = max((n for n, _ in found), default=-1)
+    if best >= 0:
+        return best, [(n, d) for n, d in found if n == best]
+    if domain == "local" or domain.endswith(".local"):
+        return None, []  # left to mDNS unless a domain matches explicitly
+    return (-1 if scope.get("default_route") else None), []
+
+
 def _resolved_route(f, links, domain, res):
-    best, hits = -1, []
-    for l in links:
-        if not rules.link_servers(l):
-            continue
-        for d in l.get("domains") or []:
-            n = _match_len(domain, d)
-            if n > best:
-                best, hits = n, []
-            if n == best and n >= 0:
-                hits.append({"link": l["name"], "domain": d,
-                             "kind": "routing" if d.startswith("~") else "search", "labels": n})
-    default_links = [l for l in links if rules.link_servers(l) and (l.get("default_route") or rules.is_catchall(l))]
-    if best > 0:
-        names = {h["link"] for h in hits}
-        targets = [l for l in links if l["name"] in names]
-        res["reason"] = "longest matching domain: %s on %s" % (hits[0]["domain"], ", ".join(sorted(names)))
-    else:
-        targets = default_links
-        res["reason"] = ("only the `~.` catch-all matches; using it plus links with DefaultRoute" if hits
-                         else "no domain matches; using links with DefaultRoute" if targets
-                         else "no domain matches and no link has DefaultRoute")
-    res["matched"] = hits
-    res["targets"] = [{"link": l["name"], "servers": rules.link_servers(l)} for l in targets]
-    if best > 0 and len(res["targets"]) > 1:
-        res["notes"].append("Several links share the best match; resolved queries them in parallel.")
-    if best <= 0 and len(res["targets"]) > 1:
-        res["notes"].append("resolved queries all of these links in parallel and uses the first usable answer.")
-    if not res["targets"]:
-        g = (f.get("resolved") or {}).get("global") or {}
-        if g.get("dns"):
-            res["targets"] = [{"link": "(global)", "servers": g["dns"]}]
-            res["reason"] += "; falling back to global DNS servers"
+    scopes = list(links)
+    g = rules.global_scope(f)
+    if g:
+        scopes.append(g)
+    fits = [(l, *_scope_match(l, domain)) for l in scopes]
+    levels = [n for _, n, _ in fits if n is not None]
+    best = max(levels, default=None)
+    chosen = [(l, hits) for l, n, hits in fits if n is not None and n == best]
+    res["targets"] = [{"link": l["name"], "servers": rules.link_servers(l)} for l, _ in chosen]
+    res["matched"] = [{"link": l["name"], "domain": d, "labels": n,
+                       "kind": "routing" if d.startswith("~") else "search"}
+                      for l, hits in chosen for n, d in hits]
+    names = ", ".join(sorted(l["name"] for l, _ in chosen))
+    if best is None:
+        res["reason"] = "no domain matches and no link has DefaultRoute"
+        if any(rules.link_servers(l) for l in scopes):
+            res["notes"].append("No DNS server is responsible for this name, so unicast lookups fail.")
         else:
             res["notes"].append("No server configured; resolved would use its FallbackDNS list if any.")
+    elif best > 0:
+        res["reason"] = "longest matching domain: %s on %s" % (res["matched"][0]["domain"], names)
+    elif best == 0:
+        res["reason"] = "only the `~.` catch-all matches: %s; links that merely have DefaultRoute are not asked" % names
+    else:
+        res["reason"] = "no domain matches; using links with DefaultRoute" + (
+            " and the global servers" if g and any(l is g for l, _ in chosen) else "")
+    if len(chosen) > 1:
+        res["notes"].append("resolved queries all of these links in parallel and uses the first usable answer.")
+    if any(len(t["servers"]) > 1 for t in res["targets"]):
+        res["notes"].append("Per link only the current server is asked; the others are used after a failure.")
     if "." not in domain:
-        res["notes"].append("Single-label name: search domains of the links apply, LLMNR/mDNS may answer instead.")
-    if domain.endswith(".local"):
+        res["notes"].append("Single-label name: search domains are appended, LLMNR/mDNS may answer instead.")
+    if domain == "local" or domain.endswith(".local"):
         res["notes"].append(".local names are usually handled by mDNS, not unicast DNS.")
 
 

@@ -65,22 +65,35 @@ class Rules(unittest.TestCase):
         self.assertNotIn("vpn-dns-unused", ids(f))
 
     def test_vpn_no_routing_domain(self):
-        f = helpers.fixture_facts("wireguard-leak")
+        f = helpers.fixture_facts("wireguard-catchall")
         wg = f["resolved"]["links"][1]
         wg["domains"] = []
         self.assertIn("vpn-dns-no-routing-domain", ids(f))
         wg["domains"] = ["~corp.example.test"]
         self.assertNotIn("vpn-dns-no-routing-domain", ids(f))
-        self.assertNotIn("vpn-dns-no-routing-domain", ids(helpers.fixture_facts("wireguard-leak")))  # ~.
+        self.assertNotIn("vpn-dns-no-routing-domain", ids(helpers.fixture_facts("wireguard-catchall")))  # ~.
 
     def test_vpn_catchall_info_and_leak(self):
-        f = helpers.fixture_facts("wireguard-leak")
+        f = helpers.fixture_facts("wireguard-catchall")
         found = {x.id: x for x in rules.evaluate(f)}
         self.assertEqual(found["vpn-all-dns"].severity, "info")
+        self.assertEqual(found["vpn-all-dns"].facts["exceptions"], ["example.test (eth0)"])
+        self.assertNotIn("possible-dns-leak", found)  # DefaultRoute=yes on eth0 alone is no leak
+        f["resolved"]["links"][0]["domains"] = ["~."]
+        found = {x.id: x for x in rules.evaluate(f)}
         self.assertEqual(found["possible-dns-leak"].severity, "warn")
-        f["resolved"]["links"][0]["default_route"] = False
-        self.assertNotIn("possible-dns-leak", ids(f))
-        self.assertIn("vpn-all-dns", ids(f))
+        self.assertEqual(found["possible-dns-leak"].facts["other_links"], ["eth0"])
+        f["resolved"]["links"][0]["domains"] = []
+        f["resolved"]["global"].update(dns=["203.0.113.1"], domains=["~."])
+        self.assertIn("possible-dns-leak", ids(f))
+
+    def test_global_servers_count_as_default_route(self):
+        f = helpers.fixture_facts("wireguard-catchall")
+        eth, wg = f["resolved"]["links"]
+        eth["default_route"], wg["domains"] = False, []
+        self.assertNotIn("vpn-dns-no-routing-domain", ids(f))
+        f["resolved"]["global"]["dns"] = ["203.0.113.1"]
+        self.assertIn("vpn-dns-no-routing-domain", ids(f))
 
     def test_resolv_limits(self):
         f = helpers.fixture_facts("plain-static")
@@ -106,8 +119,9 @@ class Rules(unittest.TestCase):
         self.assertNotIn("stale-nm-header", ids(f))
 
     def test_findings_sorted_and_have_fix_or_info(self):
-        out = rules.evaluate(helpers.fixture_facts("wireguard-leak"))
-        self.assertEqual([x.severity for x in out], ["warn", "info"])
+        f = helpers.fixture_facts("wireguard-catchall")
+        f["resolved"]["links"][0]["domains"] = ["~."]
+        self.assertEqual([x.severity for x in rules.evaluate(f)], ["warn", "info"])
         for n in helpers.NAMES:
             for x in rules.evaluate(helpers.fixture_facts(n)):
                 self.assertTrue(x.explanation and x.title)

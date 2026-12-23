@@ -47,10 +47,10 @@ class Cli(unittest.TestCase):
         _, out, _ = run("status", *facts("nm-overwrites"))
         self.assertIn("[ERROR] nm-overwrites-resolv-conf", out)
         self.assertIn("written by    : NetworkManager", out)
-        code, out, _ = run("status", "--json", *facts("wireguard-leak"))
+        code, out, _ = run("status", "--json", *facts("wireguard-catchall"))
         d = json.loads(out)
-        self.assertEqual(code, 1)
-        self.assertEqual([x["id"] for x in d["findings"]], ["possible-dns-leak", "vpn-all-dns"])
+        self.assertEqual(code, 0)  # info only
+        self.assertEqual([x["id"] for x in d["findings"]], ["vpn-all-dns"])
         self.assertEqual(d["mode"], "stub")
 
     def test_route(self):

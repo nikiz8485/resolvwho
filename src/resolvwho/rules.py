@@ -49,6 +49,12 @@ def link_servers(link):
     return link.get("dns") or []
 
 
+def global_scope(f):
+    """The global DNS= servers as a pseudo link (always a default route), or None without servers."""
+    g = (f.get("resolved") or {}).get("global") or {}
+    return dict(g, name="(global)", default_route=True) if g.get("dns") else None
+
+
 def is_catchall(link):
     return "~." in (link.get("domains") or [])
 
@@ -184,7 +190,9 @@ def r_vpn_no_routing_domain(f):
     for v in _vpn_resolved(f):
         if not link_servers(v) or is_catchall(v) or v.get("domains"):
             continue
-        others = [l["name"] for l in links if l is not v and l.get("default_route")]
+        others = [l["name"] for l in links if l is not v and l.get("default_route") and link_servers(l)]
+        if global_scope(f):
+            others.append("(global)")
         if others:
             out.append((v, others))
     if out:
@@ -201,36 +209,44 @@ def r_vpn_no_routing_domain(f):
             {"links": names, "default_route_links": sorted({o for _, os_ in out for o in os_})})
 
 
+def _other_scopes(f):
+    """Non-VPN links with DNS servers, plus the global servers."""
+    vpn = set(_vpn_up(f))
+    g = global_scope(f)
+    return [l for l in resolved_links(f) or [] if link_servers(l) and l["name"] not in vpn] + ([g] if g else [])
+
+
 def r_vpn_catchall(f):
     links = resolved_links(f)
     if links is None or not resolved_active(f):
         return None
     ca = [v["name"] for v in _vpn_resolved(f) if is_catchall(v) and link_servers(v)]
     if ca:
-        return Finding(
-            "vpn-all-dns", "info", "All DNS is routed through VPN link: " + ", ".join(ca),
-            "These links carry `~.`, so every lookup that matches no more specific domain goes to the VPN's servers.",
-            [], {"links": ca})
+        # More specific domains elsewhere still win over the catch-all.
+        exc = sorted({"%s (%s)" % (d.lstrip("~"), l["name"]) for l in _other_scopes(f)
+                      for d in l.get("domains") or [] if d.strip("~.")})
+        text = "These links carry `~.`, so resolved prefers them for every lookup without a more specific domain; " \
+               "links that merely have DefaultRoute=yes are not asked."
+        if exc:
+            text += " Exceptions that leave through other links: %s." % ", ".join(exc)
+        return Finding("vpn-all-dns", "info", "DNS is routed through VPN link: " + ", ".join(ca), text,
+                       [], {"links": ca, "exceptions": exc})
 
 
 def r_leak(f):
     links = resolved_links(f)
     if links is None or not resolved_active(f):
         return None
-    vpn = [v for v in _vpn_resolved(f) if is_catchall(v) and link_servers(v)]
-    if not vpn:
-        return None
-    vpn_up = set(_vpn_up(f))
-    phys = [l["name"] for l in links
-            if l.get("default_route") and link_servers(l) and l["name"] not in vpn_up]
-    if phys:
+    vpn = [v["name"] for v in _vpn_resolved(f) if is_catchall(v) and link_servers(v)]
+    other = [l["name"] for l in _other_scopes(f) if is_catchall(l)]
+    if vpn and other:
+        fix = ("# remove `~.` from Domains= in /etc/systemd/resolved.conf (or resolved.conf.d)"
+               if other[0] == "(global)" else "sudo resolvectl domain %s ''   # clears its domains, including `~.`" % other[0])
         return Finding(
-            "possible-dns-leak", "warn", "Possible DNS leak next to VPN catch-all",
-            "%s has `~.` but non-VPN link(s) %s also have DefaultRoute=yes. resolved sends "
-            "unmatched queries to all default-route links in parallel, so queries can still leave "
-            "through the physical link." % (", ".join(v["name"] for v in vpn), ", ".join(phys)),
-            ["sudo resolvectl default-route %s no" % phys[0]],
-            {"vpn_links": [v["name"] for v in vpn], "default_route_links": phys})
+            "possible-dns-leak", "warn", "DNS leak next to VPN catch-all",
+            "%s has `~.`, but so does %s outside the VPN. resolved treats them as equal and sends "
+            "every unmatched query to all of them in parallel." % (", ".join(vpn), ", ".join(other)),
+            [fix], {"vpn_links": vpn, "other_links": other})
 
 
 def r_resolv_limits(f):

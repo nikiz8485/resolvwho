@@ -32,13 +32,50 @@ class Route(unittest.TestCase):
         r = route.explain(self.ts, "nottailnet.example.test")
         self.assertEqual(r["matched"][0]["link"], "eth0")  # example.test, not tailnet.example.test
 
-    def test_catchall_includes_default_route_links(self):
-        r = route.explain(helpers.fixture_facts("wireguard-leak"), "www.example.org")
+    def test_catchall_excludes_default_route_links(self):
+        r = route.explain(helpers.fixture_facts("wireguard-catchall"), "www.example.org")
+        self.assertEqual(list(targets(r)), ["wg0"])  # eth0 has DefaultRoute=yes but is not asked
+        self.assertIn("not asked", r["reason"])
+
+    def test_two_catchalls_and_two_default_routes_are_parallel(self):
+        f = helpers.fixture_facts("wireguard-catchall")
+        eth, wg = f["resolved"]["links"]
+        eth["domains"] = ["~."]
+        r = route.explain(f, "www.example.org")
         self.assertEqual(set(targets(r)), {"eth0", "wg0"})
         self.assertTrue(any("parallel" in n for n in r["notes"]))
+        eth["domains"], wg["domains"] = [], []
+        self.assertEqual(set(targets(route.explain(f, "www.example.org"))), {"eth0", "wg0"})
+
+    def test_global_servers(self):
+        f = helpers.fixture_facts("tailscale-split")
+        f["resolved"]["global"]["dns"] = ["203.0.113.1"]
+        self.assertEqual(set(targets(route.explain(f, "www.example.org"))), {"eth0", "(global)"})
+        f["resolved"]["global"]["domains"] = ["~glob.test"]
+        self.assertEqual(list(targets(route.explain(f, "a.glob.test"))), ["(global)"])
+        w = helpers.fixture_facts("wireguard-catchall")
+        w["resolved"]["global"]["dns"] = ["203.0.113.1"]
+        self.assertEqual(list(targets(route.explain(w, "www.example.org"))), ["wg0"])
+
+    def test_nothing_responsible(self):
+        f = helpers.fixture_facts("tailscale-split")
+        for l in f["resolved"]["links"]:
+            l["default_route"] = False
+        r = route.explain(f, "www.example.org")
+        self.assertEqual(r["targets"], [])
+        self.assertTrue(any("lookups fail" in n for n in r["notes"]))
+        for l in f["resolved"]["links"]:
+            l["dns"] = []
+        self.assertTrue(any("FallbackDNS" in n for n in route.explain(f, "www.example.org")["notes"]))
+
+    def test_single_label_and_local(self):
+        f = helpers.fixture_facts("wireguard-catchall")
+        self.assertEqual(list(targets(route.explain(f, "printer"))), ["eth0"])  # eth0 has a search domain
+        self.assertEqual(route.explain(self.ts, "printer.local")["targets"], [])
+        self.assertEqual(list(targets(route.explain(f, "printer.local"))), ["wg0"])  # ~. matches explicitly
 
     def test_specific_domain_beats_catchall(self):
-        r = route.explain(helpers.fixture_facts("wireguard-leak"), "host.example.test")
+        r = route.explain(helpers.fixture_facts("wireguard-catchall"), "host.example.test")
         self.assertEqual(list(targets(r)), ["eth0"])
 
     def test_direct_mode_uses_first_three(self):
