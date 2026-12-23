@@ -18,3 +18,35 @@ jobs:
       - run: python -m resolvwho --version
         env:
           PYTHONPATH: src
+
+  system:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      # Install before any DNS setting is changed.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsmasq-base wireguard-tools
+      - run: systemctl --version
+      - run: sudo python3 tests/system/scenarios.py
+
+  networkmanager:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Must exist before NetworkManager first starts, or it may take over the runner's network.
+      - name: Restrict NetworkManager to the test interface
+        run: |
+          sudo mkdir -p /etc/NetworkManager/conf.d
+          printf '[keyfile]\nunmanaged-devices=*,except:interface-name:nmtest0\n' |
+            sudo tee /etc/NetworkManager/conf.d/99-resolvwho-unmanaged.conf
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends network-manager
+      - run: sudo python3 tests/system/networkmanager.py
